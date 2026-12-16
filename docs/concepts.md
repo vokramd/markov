@@ -18,6 +18,8 @@ Every step has a `type` that determines what it does. Markov provides these prim
 | Type | Purpose |
 |------|---------|
 | `shell_exec` | Run a shell command |
+| `ssh_shell_exec` | Run a remote command over SSH. |
+| `ssh_script_exec` | Send a script over SSH using a Python 3 bootstrap. |
 | `script_exec` | Run an inline or repository script through an interpreter |
 | `write_file` | Write content to a file on the runner |
 | `claude` | Run Claude Code with a prompt or skill and enforced limits |

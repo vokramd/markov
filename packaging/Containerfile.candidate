@@ -4,7 +4,7 @@ ARG TARGETARCH
 ARG VERSION
 ARG REVISION
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash coreutils curl git jq ca-certificates procps python3 python3-yaml \
+    bash coreutils curl git jq ca-certificates procps python3 python3-yaml openssh-client \
   && rm -rf /var/lib/apt/lists/*
 LABEL org.opencontainers.image.source="https://github.com/vokramd/markov" \
       org.opencontainers.image.version="$VERSION" \

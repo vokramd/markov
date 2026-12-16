@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/vokramd/markov/pkg/callback"
 	"github.com/vokramd/markov/pkg/executor"
+	"github.com/vokramd/markov/pkg/internal/sshstep"
 	"github.com/vokramd/markov/pkg/jsonvalue"
 	"github.com/vokramd/markov/pkg/outputlimit"
 	"github.com/vokramd/markov/pkg/parser"
@@ -812,6 +813,13 @@ func (e *Engine) executeStepCore(ctx context.Context, runID string, workflowName
 	now := time.Now()
 
 	base, mergedParams := e.fileFor(ctx).ResolveStepType(&step)
+	eventParams := mergedParams
+	if sshstep.IsSSH(base) {
+		eventParams = nil
+		if err := sshstep.Validate(base, mergedParams, false); err != nil {
+			return e.failStep(ctx, runID, workflowName, stateStepName, base, now, err)
+		}
+	}
 
 	e.fireEvent(func(cb callback.Callback) error {
 		return cb.OnStepStarted(callback.StepStartedEvent{
@@ -820,7 +828,7 @@ func (e *Engine) executeStepCore(ctx context.Context, runID string, workflowName
 			StepName:     step.Name,
 			StepType:     step.Type,
 			ResolvedType: base,
-			Params:       mergedParams,
+			Params:       eventParams,
 		})
 	})
 
@@ -1041,6 +1049,22 @@ func (e *Engine) executeStepCore(ctx context.Context, runID string, workflowName
 	e.verbose("[run:%s]   resolved type: %s -> %s", runID, step.Type, base)
 
 	renderedParams, err := e.tmpl.RenderMap(mergedParams, runCtx)
+	if sshstep.IsSSH(base) {
+		if err != nil {
+			err = fmt.Errorf("%s: rendering SSH parameters failed", base)
+		} else if err = sshstep.Validate(base, renderedParams, true); err == nil {
+			for _, key := range []string{"args", "command", "interpreter", "chdir", "host", "user"} {
+				value := fmt.Sprint(renderedParams[key])
+				if e.secrets.String(value) != value {
+					err = fmt.Errorf("%s: secret in SSH argument", base)
+					break
+				}
+			}
+			if step.Secret.Set() || !e.secrets.Empty() {
+				renderedParams["live_output"] = false
+			}
+		}
+	}
 	if err != nil {
 		return e.failStep(ctx, runID, workflowName, stateStepName, base, now, fmt.Errorf("rendering params: %w", err))
 	}
@@ -1062,7 +1086,7 @@ func (e *Engine) executeStepCore(ctx context.Context, runID string, workflowName
 		if ns, ok := renderedParams["namespace"]; ok {
 			e.verbose("[run:%s]   namespace: %s", runID, ns)
 		}
-	} else {
+	} else if !sshstep.IsSSH(base) {
 		secret := executor.SecretParams(base)
 		for k, v := range renderedParams {
 			if slices.Contains(secret, k) {
@@ -1148,6 +1172,9 @@ func (e *Engine) executeStepCore(ctx context.Context, runID string, workflowName
 
 	limit := e.outputLimit(ctx, &step)
 	execCtx = outputlimit.WithLimit(execCtx, limit)
+	if base == sshstep.Script {
+		execCtx = executor.WithSSHScriptDir(execCtx, e.fileFor(ctx).ScriptDir)
+	}
 	result, err := exec.Execute(execCtx, renderedParams)
 	var output map[string]any
 	if result != nil {

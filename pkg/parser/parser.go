@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/vokramd/markov/pkg/internal/sshstep"
 	"github.com/vokramd/markov/pkg/outputlimit"
 	"gopkg.in/yaml.v3"
 )
@@ -470,6 +471,11 @@ func validateSteps(wf *WorkflowFile, workflowName, section string, steps []Step,
 			}
 		}
 
+		if base, params := wf.ResolveStepType(&s); sshstep.IsSSH(base) {
+			if err := sshstep.Validate(base, params, false); err != nil {
+				return fmt.Errorf("workflow %q, step %q: %w", workflowName, s.Name, err)
+			}
+		}
 		if err := validateJevStep(wf, s); err != nil {
 			return fmt.Errorf("workflow %q, step %q: %w", workflowName, s.Name, err)
 		}
@@ -533,6 +539,8 @@ var primitives = map[string]bool{
 	"llm_invoke":         true,
 	"shell_exec":         true,
 	"script_exec":        true,
+	sshstep.Shell:        true,
+	sshstep.Script:       true,
 	"write_file":         true,
 	"claude":             true,
 	"codex":              true,

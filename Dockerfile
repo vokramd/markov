@@ -16,7 +16,7 @@ RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -X main.ver
 
 FROM docker.io/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash coreutils curl git jq ca-certificates procps python3 python3-yaml \
+    bash coreutils curl git jq ca-certificates procps python3 python3-yaml openssh-client \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=build /markov /usr/local/bin/markov
 COPY --from=build /notices/ /usr/share/licenses/markov/

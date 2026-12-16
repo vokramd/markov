@@ -17,7 +17,7 @@ A [Markov chain](https://en.wikipedia.org/wiki/Markov_chain) is a system that tr
 
 **Steps**
 - **Agent steps** — [`claude`](docs/reference/step-types.md#claude) runs a prompt or skill through the Claude Code CLI, with live transcripts, limits on turns, tokens, time and spend, and optional JSON-schema answers; [`codex`](docs/reference/step-types.md#codex) does the same through the OpenAI Codex CLI
-- **Native steps** — `shell_exec`, `script_exec`, `write_file`, `http_request` (pagination, streamed SSE responses), `k8s_job`/`k8s_job_wait` (`batch/v1` Jobs directly, no Argo), `ansible`/`ansible_playbook`, `prompt` (interactive input), and [OpenShell sandboxes](docs/reference/step-types.md#openshell-sandboxes)
+- **Native steps** — `shell_exec`, `script_exec`, [SSH commands and scripts](docs/guides/ssh.md), `write_file`, `http_request` (pagination, streamed SSE responses), `k8s_job`/`k8s_job_wait` (`batch/v1` Jobs directly, no Argo), `ansible`/`ansible_playbook`, `prompt` (interactive input), and [OpenShell sandboxes](docs/reference/step-types.md#openshell-sandboxes)
 - **User-defined step types** — compose reusable types from the primitives
 - **Data** — `set_fact`, `assert`, and [`load_artifact`](docs/reference/artifacts.md) for YAML, markdown and markdown tables from local files or K8s pods
 - **Jev decisions** — native Jev/Kev API steps, durable inline conditions, and decision-backed gate facts; see the [Jev reference](docs/reference/jev.md)

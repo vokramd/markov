@@ -45,7 +45,7 @@ it is told to show, each in a style.
 
 The default is `show=text,thinking:dim,output:lines`: the `text` path of a
 [streaming `http_request`](step-types.md#streaming) and a `claude` step's assistant messages, a
-stream's `thinking`, and `output` lines from `script_exec` or `shell_exec` with `live_output`
+stream's `thinking`, and `output` lines from local or [SSH command and script steps](../guides/ssh.md) with `live_output`
 and from the openshell steps. `?show=` replaces it with a comma-separated list of `kind:style`
 (a kind without a style is `text`). When the kind changes within a step, a blank line separates
 them; when a step that wrote text ends without a final newline, one is added. Every other event

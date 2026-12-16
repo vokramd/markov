@@ -38,6 +38,7 @@
 - [Step source positions in events and errors](tasks/pending/step-source-positions.md)
 
 ## Completed Tasks
+- [SSH executors](tasks/done/ssh-executors.md)
 
 - [CC-71 encrypted native signing integration](tasks/done/cc-71-alpine-production-signing.md) — two seven-artifact bundles, five positive/five negative client rows and 93 safety tests.
 
