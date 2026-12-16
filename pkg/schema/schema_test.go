@@ -130,20 +130,23 @@ func TestParametersAreDocumentedAndStepFieldsExist(t *testing.T) {
 // executorFiles maps each source file that reads step params to the step types it implements.
 // A new executor file must be added here, or the code-vs-schema test fails.
 var executorFiles = map[string][]string{
-	"../executor/shell_exec.go":   {"shell_exec"},
-	"../executor/script_exec.go":  {"script_exec"},
-	"../executor/write_file.go":   {"write_file"},
-	"../executor/claude.go":       {"claude"},
-	"../executor/codex.go":        {"codex"},
-	"../executor/ansible.go":      {"ansible", "ansible_playbook"},
-	"../executor/http_request.go": {"http_request"},
-	"../executor/k8s_job.go":      {"k8s_job", "k8s_job_wait"},
-	"../executor/openshell.go":    {"openshell_build", "openshell_create", "openshell_upload", "openshell_exec", "openshell_download", "openshell_delete", "openshell_provider"},
-	"../executor/prompt.go":       {"prompt"},
-	"../executor/jev.go":          {"jev"},
-	"../engine/codify_step.go":    {"codify"},
-	"../engine/reload.go":         {"reload_workflow"},
-	"../engine/engine.go":         {"k8s_job"},
+	"../executor/ssh.go":            {"ssh_shell_exec", "ssh_script_exec"},
+	"../executor/ssh_protocol.go":   {"ssh_shell_exec", "ssh_script_exec"},
+	"../internal/sshstep/params.go": {"ssh_shell_exec", "ssh_script_exec"},
+	"../executor/shell_exec.go":     {"shell_exec"},
+	"../executor/script_exec.go":    {"script_exec"},
+	"../executor/write_file.go":     {"write_file"},
+	"../executor/claude.go":         {"claude"},
+	"../executor/codex.go":          {"codex"},
+	"../executor/ansible.go":        {"ansible", "ansible_playbook"},
+	"../executor/http_request.go":   {"http_request"},
+	"../executor/k8s_job.go":        {"k8s_job", "k8s_job_wait"},
+	"../executor/openshell.go":      {"openshell_build", "openshell_create", "openshell_upload", "openshell_exec", "openshell_download", "openshell_delete", "openshell_provider"},
+	"../executor/prompt.go":         {"prompt"},
+	"../executor/jev.go":            {"jev"},
+	"../engine/codify_step.go":      {"codify"},
+	"../engine/reload.go":           {"reload_workflow"},
+	"../engine/engine.go":           {"k8s_job"},
 }
 
 // Every parameter an executor reads (params["x"], or a helper called as f(params, "x")) is in the
@@ -180,7 +183,7 @@ func TestParametersReadByExecutorsAreInTheSchema(t *testing.T) {
 		}
 	}
 	// Every executor source file is accounted for.
-	for _, dir := range []string{"../executor", "../engine"} {
+	for _, dir := range []string{"../executor", "../engine", "../internal/sshstep"} {
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
 			path := dir + "/" + e.Name()

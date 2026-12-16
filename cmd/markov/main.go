@@ -829,6 +829,8 @@ func buildExecutors(wf *parser.WorkflowFile) (map[string]executor.Executor, erro
 	executors := map[string]executor.Executor{
 		"shell_exec":       executor.NewShellExec(),
 		"script_exec":      executor.NewScriptExec(),
+		"ssh_shell_exec":   executor.NewSSHShellExec(),
+		"ssh_script_exec":  executor.NewSSHScriptExec(),
 		"write_file":       executor.NewWriteFile(),
 		"claude":           executor.NewClaude().WithOpenShell(openShellConfig(wf)),
 		"codex":            executor.NewCodex().WithOpenShell(openShellConfig(wf)),

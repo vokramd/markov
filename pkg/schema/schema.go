@@ -89,11 +89,30 @@ func p(name, doc string) Param            { return Param{Name: name, Doc: doc} }
 func req(name, doc string) Param          { return Param{Name: name, Doc: doc, Required: true} }
 func params(types ...StepType) []StepType { return types }
 
+func sshParams(extra ...Param) []Param {
+	return append([]Param{
+		req("host", "Literal hostname, alias or IP"),
+		p("user", "SSH login"),
+		p("port", "SSH port"),
+		p("identity_file", "Reserved for trusted caller policy, disabled"),
+		p("known_hosts", "Reserved for trusted caller policy, disabled"),
+		p("chdir", "Absolute remote working directory"),
+		p("connect_timeout_seconds", "Connection deadline, default 8, maximum 30"),
+		p("command_timeout_seconds", "Command deadline, default 40, maximum 300"),
+		p("args", "Literal scalar arguments"),
+		p("env", "Allowed string environment entries"),
+		p("stdin", "Text or JSON input"),
+		p("live_output", "Stream non-sensitive output"),
+	}, extra...)
+}
+
 // stepTypes is the parameter table. Keep it in step with docs/reference/step-types.md; the
 // schema test fails when a parameter here is missing from the docs, or a built-in type is missing here.
 func stepTypes() []StepType {
 	return params(
 		StepType{Name: "shell_exec", Inputs: "params", Summary: "Run a shell command.", Params: []Param{req("command", "Shell command to execute"), p("live_output", "Report each output line as output progress while it runs")}},
+		StepType{Name: "ssh_shell_exec", Inputs: "params", Summary: "Run a remote POSIX shell command.", Params: sshParams(req("command", "Command or executable with args"))},
+		StepType{Name: "ssh_script_exec", Inputs: "params", Summary: "Send a script over SSH to a Python 3 bootstrap.", Params: sshParams(req("interpreter", "One executable"), p("content", "Inline source instead of path"), p("path", "Local scripts/ path instead of content"))},
 		StepType{Name: "script_exec", Inputs: "params", Summary: "Run an inline script or a script from scripts/.", Params: []Param{
 			req("interpreter", "Interpreter executable, such as python3 or bash"), p("content", "Inline script body (or path)"), p("path", "Script path relative to the workflow scripts/ directory (or content)"),
 			p("args", "Arguments passed to the script"), p("env", "Environment variables"), p("stdin", "Standard input; a map or list is sent as JSON"),

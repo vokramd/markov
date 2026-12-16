@@ -5,6 +5,7 @@ package secret
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/url"
 	"reflect"
@@ -29,13 +30,25 @@ func LooksSecret(name string) bool {
 // use, and the zero value is ready (and masks nothing).
 type Masker struct {
 	mu       sync.RWMutex
-	values   map[string]string // value -> name
+	declared map[string]struct{} // nonempty values, including those too short to mask
+	values   map[string]string   // value -> name
 	replacer *strings.Replacer
 }
 
-// Add marks every string in v (a string, or nested maps and lists) as a secret named name.
+// Add records scalar secrets for dispatch checks. Only strings long enough
+// for display masking enter the log replacer.
 func (m *Masker) Add(name string, v any) {
-	var found []string
+	m.add(name, v, true)
+}
+
+// AddOutput applies the display threshold to a whole step output. Common
+// metadata like exit codes and short status text must not become argv bans.
+func (m *Masker) AddOutput(name string, output map[string]any) {
+	m.add(name, output, false)
+}
+
+func (m *Masker) add(name string, v any, explicit bool) {
+	var found []any
 	collect(v, &found)
 	if len(found) == 0 {
 		return
@@ -44,11 +57,26 @@ func (m *Masker) Add(name string, v any) {
 	defer m.mu.Unlock()
 	if m.values == nil {
 		m.values = map[string]string{}
+		m.declared = map[string]struct{}{}
 	}
 	added := false
-	for _, s := range found {
-		for _, form := range []string{s, strings.TrimSpace(s), url.QueryEscape(s)} {
-			if len(form) < MinLength {
+	for _, value := range found {
+		s, isString := value.(string)
+		if !isString {
+			if explicit {
+				m.declared[fmt.Sprint(value)] = struct{}{}
+			}
+			continue
+		}
+		trimmed := strings.TrimSpace(s)
+		if !explicit && len(trimmed) < MinLength {
+			continue
+		}
+		for _, form := range []string{s, trimmed, url.QueryEscape(s)} {
+			if form != "" {
+				m.declared[form] = struct{}{}
+			}
+			if len(trimmed) < MinLength || len(form) < MinLength {
 				continue
 			}
 			if _, ok := m.values[form]; !ok {
@@ -77,12 +105,10 @@ func (m *Masker) AddPath(name string, v any, path string) {
 	m.Add(name, v)
 }
 
-func collect(v any, out *[]string) {
+func collect(v any, out *[]any) {
 	switch v := v.(type) {
-	case string:
-		if len(strings.TrimSpace(v)) >= MinLength {
-			*out = append(*out, v)
-		}
+	case string, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, json.Number:
+		*out = append(*out, v)
 	case map[string]any:
 		for _, item := range v {
 			collect(item, out)
@@ -100,6 +126,46 @@ func collect(v any, out *[]string) {
 			collect(item, out)
 		}
 	}
+}
+
+// HasSecrets includes values below the display masking threshold.
+func (m *Masker) HasSecrets() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.declared) > 0
+}
+
+// ContainsSecret checks individual argv values, including embedded secrets.
+// Display masking intentionally omits short strings and cannot enforce this.
+func (m *Masker) ContainsSecret(v any) bool {
+	if v == nil {
+		return false
+	}
+	switch a := v.(type) {
+	case []any:
+		for _, item := range a {
+			if m.ContainsSecret(item) {
+				return true
+			}
+		}
+		return false
+	case []string:
+		for _, item := range a {
+			if m.ContainsSecret(item) {
+				return true
+			}
+		}
+		return false
+	}
+	text := fmt.Sprint(v)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for value := range m.declared {
+		if strings.Contains(text, value) {
+			return true
+		}
+	}
+	return false
 }
 
 // rebuild makes the replacer, longest values first so a secret containing another is masked

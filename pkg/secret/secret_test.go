@@ -112,3 +112,19 @@ func TestLooksSecret(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskerDispatchMembership(t *testing.T) {
+	var m Masker
+	m.Add("test", []any{"Z", "abc123", 456, ""})
+	if !m.HasSecrets() || !m.Empty() || m.String("Z abc123") != "Z abc123" {
+		t.Fatal("dispatch membership changed display masking")
+	}
+	for _, v := range []any{"Z", []any{"x", "--code=abc123"}, []string{"456"}, 456} {
+		if !m.ContainsSecret(v) {
+			t.Fatal("missed declared scalar")
+		}
+	}
+	if m.ContainsSecret([]string{"unrelated", "abc", "123"}) {
+		t.Fatal("matched unrelated arguments")
+	}
+}

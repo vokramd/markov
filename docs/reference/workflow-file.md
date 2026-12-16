@@ -90,7 +90,7 @@ The files map directly to the single-file schema:
 | `rules.yaml` | list | Rule definitions, without a wrapping `rules:` key |
 | `step_types.yaml` | map | Step type definitions, without a wrapping `step_types:` key |
 | `step_types/*.yaml` | map | Additional step type definition maps, merged by filename |
-| `scripts/` | directory | Scripts referenced by `script_exec` `path` values |
+| `scripts/` | directory | Scripts referenced by `script_exec` or `ssh_script_exec` `path` values |
 | `workflows/*.yaml` | map | One workflow object per file, without a wrapping `workflows:` key |
 | `workflows/<folder>/…/*.yaml` | map | The same, grouped in subfolders; named by their path (see below) |
 
@@ -447,7 +447,7 @@ A step's output is held in the run's context and written to its `step_completed`
 
 Where the limit is checked:
 
-- **While reading**, for executors that stream: `shell_exec`, `script_exec` and `ansible` (stdout and stderr together; the process is killed at the limit), `http_request` (the response body, counted across every page when paginating), and `openshell_exec` (the command is cancelled). `k8s_job` logs have their own byte limit; a `claude` step keeps a bounded transcript, and its output is checked when it ends.
+- **While reading**, for executors that stream: `shell_exec`, `script_exec` and `ansible` (stdout and stderr together; the process is killed at the limit), `ssh_shell_exec` and `ssh_script_exec` (combined streams, connection closed on overflow), `http_request` (the response body, counted across every page when paginating), and `openshell_exec` (the command is cancelled). `k8s_job` logs have their own byte limit; a `claude` step keeps a bounded transcript, and its output is checked when it ends.
 - **When the step completes**, on its output measured as JSON: every executor's output, `set_fact` facts, `load_artifact` and step `artifacts:`, a sub-workflow's `register`, and a `for_each` register (the whole list, against the `for_each` step's limit). The size is counted without building the JSON.
 
 Going over **fails the step**, and its output is dropped rather than kept anywhere. `ignore_errors` records the failure (`failed: true`, `error`) and carries on; `failed_when` is not evaluated, since there is no output to see. The error names the size, the limit and the largest values inside the output:
@@ -516,6 +516,8 @@ These are the built-in step types available in every workflow file.
 | `k8s_job_wait` | Wait for an existing Kubernetes Job by name. Requires a configured K8s client. |
 | `http_request` | Make an HTTP request. |
 | `shell_exec` | Execute a shell command on the local machine. |
+| `ssh_shell_exec` | Run a remote command over SSH. |
+| `ssh_script_exec` | Send a script over SSH using a Python 3 bootstrap. |
 | `script_exec` | Run an inline script or a script from the workflow `scripts/` directory on the local machine. |
 | `write_file` | Write content to a file on the runner, creating parent directories. |
 | `claude` | Run the Claude Code CLI with a prompt or skill, streaming its output with enforced turn, token, and duration limits. |

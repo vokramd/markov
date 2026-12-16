@@ -1,7 +1,7 @@
 {% raw %}
 # Built-in Step Types
 
-Markov ships with twenty-six primitive step types. Every step in a workflow must resolve to one of these primitives, either directly or through a [custom step type](custom-step-types.md).
+Markov ships with twenty-eight primitive step types. Every step in a workflow must resolve to one of these primitives, either directly or through a [custom step type](custom-step-types.md).
 
 All step types support these common fields:
 
@@ -70,6 +70,82 @@ Piped command with registered output:
   type: shell_exec
   params:
     command: "echo 'Found {{ pod_count.stdout | trim }} pods'"
+```
+
+---
+
+## ssh_shell_exec
+
+Runs a trusted POSIX shell command directly on a reviewed SSH target. Returns
+`stdout`, `stderr` and `exit_code`. See [operator setup and limits](../guides/ssh.md).
+
+| Param | Contract |
+| --- | --- |
+| `host` | Required literal hostname, alias or IP. |
+| `user`, `port` | Literal login and integer 1 to 65535. Omit to use SSH configuration and defaults. |
+| `identity_file`, `known_hosts` | Reserved. Markov has no caller policy authorizing overrides, so both are rejected. |
+| `command` | Required literal command. With args, supply only one executable name or path. Each argument is shell-quoted separately. |
+| `chdir` | Literal absolute remote directory. Failure stops execution. |
+| `connect_timeout_seconds`, `command_timeout_seconds` | Positive integers, defaults 8 and 40, maxima 30 and 300 respectively. |
+| `args` | List of strings, numbers or booleans. |
+| `env` | String map. Allowed keys are LANG, LC_ followed by uppercase letters or underscores, and MARKOV_ followed by uppercase letters, digits or underscores. Each SSH request must be accepted. |
+| `stdin` | Literal string bytes or structured input as JSON. Omitted or null means EOF. |
+| `live_output` | Boolean, default false. Only for non-sensitive output. |
+
+Templates are for arguments, env values and stdin. Unknown keys, NULs,
+dynamic routing, templated commands and raw SSH options fail validation.
+
+### Failure Conditions
+
+Connection or environment rejection, timeout, output overflow, lost status
+or a nonzero remote exit fails the step. Disconnect does not establish that
+a remote process stopped.
+
+### Example
+
+```yaml
+- name: inspect
+  type: ssh_shell_exec
+  params:
+    host: build.example.invalid
+    command: printf
+    args: ["%s", "two words"]
+  register: summary
+```
+
+## ssh_script_exec
+
+Runs a script through the destination's existing Python 3 bootstrap runtime.
+The required `interpreter` is a single executable. Specify exactly one of
+`content` (inline source) and `path` (a local file under the workflow's
+scripts directory, including after symlink resolution). Keep source literal.
+
+The [direct command parameters](#ssh_shell_exec) `host`, `user`, `port`,
+`chdir`, `connect_timeout_seconds`, `command_timeout_seconds`, `args`,
+`stdin`, `env` and `live_output` have the same types and defaults. The
+bootstrap delivers allowed environment entries directly to the interpreter.
+`identity_file` and `known_hosts` overrides remain disabled. Output fields
+are `stdout`, `stderr` and `exit_code`.
+
+### Failure Conditions
+
+The direct step's failure conditions also apply. Missing runtimes, unsafe
+paths, malformed or oversized envelopes and incomplete responses fail.
+See [protocol, limits and cleanup](../guides/ssh.md#data-and-limits).
+
+### Example
+
+```yaml
+- name: summarize
+  type: ssh_script_exec
+  params:
+    host: build.example.invalid
+    interpreter: python3
+    content: |
+      import json, sys
+      print(json.load(sys.stdin)["format"])
+    stdin: {format: short}
+  register: details
 ```
 
 ---

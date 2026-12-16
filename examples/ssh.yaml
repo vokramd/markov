@@ -1,0 +1,36 @@
+# Validate offline. Replace both synthetic aliases with a reviewed SSH target before running.
+entrypoint: main
+vars:
+  reports:
+    - {id: first}
+    - {id: second}
+workflows:
+  - name: main
+    steps:
+      - name: inspect
+        type: ssh_shell_exec
+        timeout: 60
+        params:
+          host: build.example.invalid
+          command: printf
+          args: ["%s", "two words"]
+          connect_timeout_seconds: 8
+          command_timeout_seconds: 40
+        register: summary
+
+      - name: summarize
+        type: ssh_script_exec
+        timeout: 60
+        when: summary.exit_code == 0
+        for_each: reports
+        for_each_key: id
+        as: report
+        concurrency: 2
+        params:
+          host: build.example.invalid
+          interpreter: python3
+          path: summarize.py
+          args: ["{{ report.id }}"]
+          env: {LANG: C}
+          stdin: {summary: "{{ summary.stdout }}"}
+        register: details

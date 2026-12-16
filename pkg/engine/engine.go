@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/vokramd/markov/pkg/callback"
 	"github.com/vokramd/markov/pkg/executor"
+	"github.com/vokramd/markov/pkg/internal/sshstep"
 	"github.com/vokramd/markov/pkg/jsonvalue"
 	"github.com/vokramd/markov/pkg/outputlimit"
 	"github.com/vokramd/markov/pkg/parser"
@@ -812,6 +813,13 @@ func (e *Engine) executeStepCore(ctx context.Context, runID string, workflowName
 	now := time.Now()
 
 	base, mergedParams := e.fileFor(ctx).ResolveStepType(&step)
+	eventParams := mergedParams
+	if sshstep.IsSSH(base) {
+		eventParams = nil
+		if err := sshstep.Validate(base, mergedParams, false); err != nil {
+			return e.failStep(ctx, runID, workflowName, stateStepName, base, now, err)
+		}
+	}
 
 	e.fireEvent(func(cb callback.Callback) error {
 		return cb.OnStepStarted(callback.StepStartedEvent{
@@ -820,7 +828,7 @@ func (e *Engine) executeStepCore(ctx context.Context, runID string, workflowName
 			StepName:     step.Name,
 			StepType:     step.Type,
 			ResolvedType: base,
-			Params:       mergedParams,
+			Params:       eventParams,
 		})
 	})
 
@@ -1041,6 +1049,21 @@ func (e *Engine) executeStepCore(ctx context.Context, runID string, workflowName
 	e.verbose("[run:%s]   resolved type: %s -> %s", runID, step.Type, base)
 
 	renderedParams, err := e.tmpl.RenderMap(mergedParams, runCtx)
+	if sshstep.IsSSH(base) {
+		if err != nil {
+			err = fmt.Errorf("%s: rendering SSH parameters failed", base)
+		} else if err = sshstep.Validate(base, renderedParams, true); err == nil {
+			for _, key := range []string{"args", "command", "interpreter", "chdir", "host", "user"} {
+				if e.secrets.ContainsSecret(renderedParams[key]) {
+					err = fmt.Errorf("%s: secret in SSH argument", base)
+					break
+				}
+			}
+			if step.Secret.Set() || e.secrets.HasSecrets() {
+				renderedParams["live_output"] = false
+			}
+		}
+	}
 	if err != nil {
 		return e.failStep(ctx, runID, workflowName, stateStepName, base, now, fmt.Errorf("rendering params: %w", err))
 	}
@@ -1062,7 +1085,7 @@ func (e *Engine) executeStepCore(ctx context.Context, runID string, workflowName
 		if ns, ok := renderedParams["namespace"]; ok {
 			e.verbose("[run:%s]   namespace: %s", runID, ns)
 		}
-	} else {
+	} else if !sshstep.IsSSH(base) {
 		secret := executor.SecretParams(base)
 		for k, v := range renderedParams {
 			if slices.Contains(secret, k) {
@@ -1148,6 +1171,9 @@ func (e *Engine) executeStepCore(ctx context.Context, runID string, workflowName
 
 	limit := e.outputLimit(ctx, &step)
 	execCtx = outputlimit.WithLimit(execCtx, limit)
+	if base == sshstep.Script {
+		execCtx = executor.WithSSHScriptDir(execCtx, e.fileFor(ctx).ScriptDir)
+	}
 	result, err := exec.Execute(execCtx, renderedParams)
 	var output map[string]any
 	if result != nil {
@@ -1162,6 +1188,9 @@ func (e *Engine) executeStepCore(ctx context.Context, runID string, workflowName
 		output = nil
 	}
 	e.noteStepOutput(&step, output)
+	if errors.Is(err, executor.ErrSSHOutcomeUnknown) {
+		return e.failStepWithOutput(context.WithoutCancel(ctx), runID, workflowName, stateStepName, base, now, err, output)
+	}
 	if step.FailedWhen != "" && !overLimit {
 		err = e.evalFailedWhen(step, output, err, runCtx)
 	}
@@ -1317,7 +1346,7 @@ func (e *Engine) executeSubWorkflow(ctx context.Context, runID string, workflowN
 				Duration:     duration,
 			})
 		})
-		if !step.IgnoreErrors {
+		if !step.IgnoreErrors || errors.Is(err, executor.ErrSSHOutcomeUnknown) {
 			return err
 		}
 		log.Printf("[run:%s] sub-workflow %q failed, ignored (ignore_errors): %v", runID, wf.Name, err)
@@ -1399,9 +1428,17 @@ func (e *Engine) executeForEach(ctx context.Context, runID string, workflowName 
 	// iterations finish in; items that were skipped or never started leave their slot nil.
 	slots := make([]map[string]any, len(listVal))
 	var firstErr error
-	var errOnce sync.Once
-	// failed is set with firstErr, so the loop can check it without a data race.
 	var failed atomic.Bool
+	// A concurrent ordinary failure must not hide an uncertain submission
+	// from a caller with ignore_errors.
+	recordFailure := func(err error) {
+		failed.Store(true)
+		mu.Lock()
+		defer mu.Unlock()
+		if firstErr == nil || (errors.Is(err, executor.ErrSSHOutcomeUnknown) && !errors.Is(firstErr, executor.ErrSSHOutcomeUnknown)) {
+			firstErr = err
+		}
+	}
 
 	var wg sync.WaitGroup
 
@@ -1418,7 +1455,7 @@ func (e *Engine) executeForEach(ctx context.Context, runID string, workflowName 
 			whenCtx[step.As] = item
 			ok, err := e.tmpl.EvalBool(step.ForEachWhen, whenCtx)
 			if err != nil {
-				errOnce.Do(func() { failed.Store(true); firstErr = fmt.Errorf("evaluating for_each_when for item %d: %w", i, err) })
+				recordFailure(fmt.Errorf("evaluating for_each_when for item %d: %w", i, err))
 				break
 			}
 			if !ok {
@@ -1449,13 +1486,13 @@ func (e *Engine) executeForEach(ctx context.Context, runID string, workflowName 
 			if step.Workflow != "" {
 				wf, subCtx, err := e.resolveSubWorkflow(ctx, stepInfo{runID: runID, workflow: workflowName, step: step.Name}, step, itemCtx)
 				if err != nil {
-					errOnce.Do(func() { failed.Store(true); firstErr = err })
+					recordFailure(err)
 					return
 				}
 
 				subVars, err := e.childContext(ctx, step, wf, itemCtx)
 				if err != nil {
-					errOnce.Do(func() { failed.Store(true); firstErr = err })
+					recordFailure(err)
 					return
 				}
 
@@ -1469,7 +1506,7 @@ func (e *Engine) executeForEach(ctx context.Context, runID string, workflowName 
 				owner := subRunOwner{Kind: "for_each", Parent: runID, Workflow: workflowName, Step: step.Name, Key: forEachKey}
 				exists, err := e.claimSubRun(ctx, subRunID, owner, step, wf.Name)
 				if err != nil {
-					errOnce.Do(func() { failed.Store(true); firstErr = err })
+					recordFailure(err)
 					return
 				}
 				subRun := &state.Run{
@@ -1486,7 +1523,7 @@ func (e *Engine) executeForEach(ctx context.Context, runID string, workflowName 
 					StartedAt:    time.Now(),
 				}
 				if err := e.startSubRun(ctx, subRun, exists); err != nil {
-					errOnce.Do(func() { failed.Store(true); firstErr = err })
+					recordFailure(err)
 					return
 				}
 				e.fireEvent(func(cb callback.Callback) error {
@@ -1507,7 +1544,7 @@ func (e *Engine) executeForEach(ctx context.Context, runID string, workflowName 
 				if paused, ok := pauseError(err); ok {
 					subRun.Status = state.RunPaused
 					subRun.CompletedAt = nil
-					errOnce.Do(func() { failed.Store(true); firstErr = err })
+					recordFailure(err)
 					e.fireEvent(func(cb callback.Callback) error {
 						return cb.OnRunPaused(callback.RunPausedEvent{
 							EventHeader:  callback.EventHeader{Timestamp: feNow, RunID: subRunID, EventType: "run_paused"},
@@ -1521,11 +1558,11 @@ func (e *Engine) executeForEach(ctx context.Context, runID string, workflowName 
 				} else if err != nil {
 					subRun.CompletedAt = &feNow
 					subRun.Status = state.RunFailed
-					if step.IgnoreErrors {
+					if step.IgnoreErrors && !errors.Is(err, executor.ErrSSHOutcomeUnknown) {
 						log.Printf("[run:%s] for_each %q item %s failed, ignored (ignore_errors): %v", runID, step.Name, forEachKey, err)
 						subVars = ignoredFailure(subVars, err)
 					} else {
-						errOnce.Do(func() { failed.Store(true); firstErr = err })
+						recordFailure(err)
 					}
 					e.fireEvent(func(cb callback.Callback) error {
 						return cb.OnSubRunFailed(callback.SubRunFailedEvent{
@@ -1571,8 +1608,8 @@ func (e *Engine) executeForEach(ctx context.Context, runID string, workflowName 
 
 				err := e.executeStepWithStateName(ctx, runID, workflowName, subStep, stateStepName, itemCtx)
 				if err != nil {
-					if !step.IgnoreErrors || IsPaused(err) {
-						errOnce.Do(func() { failed.Store(true); firstErr = err })
+					if !step.IgnoreErrors || IsPaused(err) || errors.Is(err, executor.ErrSSHOutcomeUnknown) {
+						recordFailure(err)
 						return
 					}
 					itemCtx = ignoredFailure(itemCtx, err)

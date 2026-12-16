@@ -79,7 +79,7 @@ At the initial run, Markov records a SHA-256 digest of the complete workflow
 source tree. For a directory workflow that is the supplied directory; for a
 single YAML file it is the containing directory. The digest covers every regular
 file by relative path, contents, and executable mode, as well as symlink targets.
-This includes `scripts/` used by `script_exec`. Git metadata and the configured
+This includes `scripts/` used by `script_exec` and `ssh_script_exec`. Git metadata and the configured
 local state-store files are excluded.
 
 Before resuming, Markov calculates the tree digest again. Choose the policy that
