@@ -38,6 +38,16 @@ type Masker struct {
 // Add records scalar secrets for dispatch checks. Only strings long enough
 // for display masking enter the log replacer.
 func (m *Masker) Add(name string, v any) {
+	m.add(name, v, true)
+}
+
+// AddOutput applies the display threshold to a whole step output. Common
+// metadata like exit codes and short status text must not become argv bans.
+func (m *Masker) AddOutput(name string, output map[string]any) {
+	m.add(name, output, false)
+}
+
+func (m *Masker) add(name string, v any, explicit bool) {
 	var found []any
 	collect(v, &found)
 	if len(found) == 0 {
@@ -53,10 +63,15 @@ func (m *Masker) Add(name string, v any) {
 	for _, value := range found {
 		s, isString := value.(string)
 		if !isString {
-			m.declared[fmt.Sprint(value)] = struct{}{}
+			if explicit {
+				m.declared[fmt.Sprint(value)] = struct{}{}
+			}
 			continue
 		}
 		trimmed := strings.TrimSpace(s)
+		if !explicit && len(trimmed) < MinLength {
+			continue
+		}
 		for _, form := range []string{s, trimmed, url.QueryEscape(s)} {
 			if form != "" {
 				m.declared[form] = struct{}{}

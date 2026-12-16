@@ -330,3 +330,28 @@ workflows:
 		t.Errorf("resumed failure has no masked token: %s", events)
 	}
 }
+
+func TestSecretWholeOutputSkipsIncidentalScalars(t *testing.T) {
+	var eng Engine
+	step := parser.Step{Name: "probe", Secret: parser.SecretOutput{All: true}}
+	eng.noteStepOutput(&step, map[string]any{
+		"exit_code": 0, "changed": false, "stdout": " 0\n",
+		"nested": []any{json.Number("12345678"), "ok"},
+	})
+	const ordinary = "100 false 12345678 ok"
+	if eng.secrets.HasSecrets() || eng.secrets.ContainsSecret(ordinary) || eng.secrets.String(ordinary) != ordinary {
+		t.Fatal("whole-output metadata affected later arguments or redaction")
+	}
+
+	eng.noteStepOutput(&step, map[string]any{"exit_code": 0, "stdout": mintedToken})
+	if eng.secrets.ContainsSecret("100") || !eng.secrets.ContainsSecret(mintedToken) ||
+		eng.secrets.String("100 "+mintedToken) != "100 <secret:probe>" {
+		t.Fatal("whole-output masking did not isolate the secret string")
+	}
+
+	step.Secret = parser.SecretOutput{Paths: []string{"token"}}
+	eng.noteStepOutput(&step, map[string]any{"token": "abc123"})
+	if !eng.secrets.ContainsSecret("abc123") {
+		t.Fatal("explicitly marked short secret was allowed in argv")
+	}
+}

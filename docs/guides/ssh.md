@@ -85,9 +85,11 @@ progress. The normal
 engine check also counts the final serialized result. SSH parameters are
 omitted from step start events and verbose parameter logs. Streaming is
 suppressed for stdin, environment entries, secret-marked output or known
-secrets in the run. Dispatch checks include short declared values even when
-they fall below the display masking threshold. A short value can also match
-part of an unrelated argument. Never put secrets in command text, arguments
+secrets in the run. Dispatch checks protect explicitly declared variables
+and named secret output paths even for short values. For `secret: true` on
+an entire step, only strings of at least eight bytes after trimming enter
+the checks. Mark short secrets by path so they cannot reach arguments.
+Never put secrets in command text, arguments
 or workflow state. The engine checkpoints run variables for resume, so keep
 credentials out of variables as well. A program can print its input and its
 output may be logged or stored.

@@ -32,7 +32,7 @@ func (e *Engine) noteVars(file *parser.WorkflowFile, vars map[string]any) {
 // name.
 func (e *Engine) noteStepOutput(step *parser.Step, output map[string]any) {
 	if step.Secret.All {
-		e.secrets.Add(step.Name, output)
+		e.secrets.AddOutput(step.Name, output)
 	}
 	for _, path := range step.Secret.Paths {
 		e.secrets.AddPath(step.Name+"."+path, output, path)

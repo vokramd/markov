@@ -41,3 +41,12 @@ after fixing the [concurrent template flag](../../bugs/fixed/concurrent-template
 The final twelve-item loopback run measured 26.4 ms median from TCP accept
 to remote start. The last item disconnected and stayed failed. Live watcher
 verification requires separate approval before scheduling.
+
+## B1 re-check
+
+Whole-output secret registration now uses the display threshold so status
+codes and short metadata cannot block unrelated SSH arguments. Explicit
+secret variables and named output paths retain short-value protection.
+TestSecretWholeOutputSkipsIncidentalScalars failed on ddaa866 and passed
+after the fix. Formatting, vet, the full suite and focused race tests with
+disposable loopback SSH passed.
