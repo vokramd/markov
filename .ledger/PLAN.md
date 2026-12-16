@@ -105,6 +105,8 @@
 
 ## Fixed Bugs
 
+- [Concurrent template creation in fan-out](bugs/fixed/concurrent-template-creation.md)
+
 - [Concurrent SQLite process locks](bugs/fixed/sqlite-concurrent-processes-busy.md) — source fixed, not released.
 
 - [Whitespace around an exact expression, and around set_fact strings, is dropped](bugs/fixed/exact-expression-drops-surrounding-whitespace.md)

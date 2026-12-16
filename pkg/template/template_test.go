@@ -282,3 +282,16 @@ func TestDivisionByZeroIsAnErrorNotAPanic(t *testing.T) {
 		t.Errorf("ordinary division: %q %v", got, err)
 	}
 }
+
+func TestConcurrentEvalBool(t *testing.T) {
+	eng := New()
+	for range 8 {
+		t.Run("item", func(t *testing.T) {
+			t.Parallel()
+			ok, err := eng.EvalBool("result.exit_code == 0", map[string]any{"result": map[string]any{"exit_code": 0}})
+			if err != nil || !ok {
+				t.Fatalf("concurrent condition: %v, %v", ok, err)
+			}
+		})
+	}
+}
