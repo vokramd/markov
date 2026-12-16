@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vokramd/markov/pkg/callback"
+	"github.com/vokramd/markov/pkg/executor"
 	"github.com/vokramd/markov/pkg/parser"
 	"github.com/vokramd/markov/pkg/state"
 )
@@ -312,7 +314,7 @@ func (e *Engine) finishRepeat(ctx context.Context, runID, workflowName, stateSte
 		if step.Register != "" {
 			runCtx[step.Register] = env
 		}
-		if !step.IgnoreErrors {
+		if !step.IgnoreErrors || errors.Is(loopErr, executor.ErrSSHOutcomeUnknown) {
 			return loopErr
 		}
 		env["failed"] = true

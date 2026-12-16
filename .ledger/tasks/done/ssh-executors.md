@@ -25,3 +25,19 @@ Twelve fresh loopback connections at concurrency two recorded twelve starts,
 one correctly attributed drop and a median 31.8 ms from TCP accept to remote
 start including shell startup and polling. No live destinations or providers
 were used. Image builds and deployment remain outside this acceptance run.
+
+## PR 9 review
+
+Unknown submissions bypass failure overrides, including nested calls, repeats
+and fan-out. Secret membership is independent of display masking. Confirmed
+status survives early stdin closure. Pin selection respects ports and
+configured algorithms, and both hops check revocation lists. Bootstrap
+diagnostics count toward the combined cap. CI runs the isolated suite with
+a positive forwarding control.
+
+The full suite, vet, formatting, static build and example validation passed.
+Two focused race passes covered templates, secrets, SSH, and local executors
+after fixing the [concurrent template flag](../../bugs/fixed/concurrent-template-creation.md).
+The final twelve-item loopback run measured 26.4 ms median from TCP accept
+to remote start. The last item disconnected and stayed failed. Live watcher
+verification requires separate approval before scheduling.

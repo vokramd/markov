@@ -38,6 +38,15 @@ func TestSSHEnvelope(t *testing.T) {
 	if out, code, err := run(valid); err != nil || code != 255 || out != "a\nb" {
 		t.Fatalf("round trip: %d %v", code, err)
 	}
+	// Keep the channel open beyond the child budget to exercise the
+	// bootstrap timer independently of the client's earlier disconnect.
+	timed, err := scriptEnvelope(t.Context(), map[string]any{"interpreter": "sh", "content": "exec sleep 3"}, nil, nil, "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = run(timed); err == nil || !strings.Contains(err.Error(), "child timeout") {
+		t.Fatalf("remote timer: %v", err)
+	}
 	bad := [][]byte{valid[:2], valid[:len(valid)-1], append(bytes.Clone(valid), 0), append([]byte("MKV2"), valid[4:]...)}
 	for _, offset := range []int{4, 8, 12} {
 		b := bytes.Clone(valid)

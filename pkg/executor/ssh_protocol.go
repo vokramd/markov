@@ -24,9 +24,9 @@ func WithSSHScriptDir(ctx context.Context, dir string) context.Context {
 
 func quoteSSH(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 
-func shellCommand(p map[string]any, args []string) string {
-	cmd := p["command"].(string)
-	if _, ok := p["args"]; ok {
+func shellCommand(params map[string]any, args []string) string {
+	cmd := params["command"].(string)
+	if _, ok := params["args"]; ok {
 		// exec forces external executable lookup even for names like eval.
 		var b strings.Builder
 		b.WriteString("exec ")
@@ -37,7 +37,7 @@ func shellCommand(p map[string]any, args []string) string {
 		}
 		cmd = b.String()
 	}
-	if dir, ok := p["chdir"].(string); ok {
+	if dir, ok := params["chdir"].(string); ok {
 		cmd = "cd " + quoteSSH(dir) + " || exit 1\n" + cmd
 	}
 	return cmd
@@ -45,19 +45,19 @@ func shellCommand(p map[string]any, args []string) string {
 
 const maxPayload = 1 << 20
 
-func scriptEnvelope(ctx context.Context, p map[string]any, args []string, env map[string]string, stdin string, timeout int) ([]byte, error) {
+func scriptEnvelope(ctx context.Context, params map[string]any, args []string, env map[string]string, stdin string, timeout int) ([]byte, error) {
 	if args == nil {
 		args = []string{}
 	}
 	if env == nil {
 		env = map[string]string{}
 	}
-	meta, err := json.Marshal(map[string]any{"interpreter": p["interpreter"], "args": args, "env": env, "cwd": p["chdir"], "timeout": timeout})
+	meta, err := json.Marshal(map[string]any{"interpreter": params["interpreter"], "args": args, "env": env, "cwd": params["chdir"], "timeout": timeout})
 	if err != nil || len(meta) > 65536 || len(stdin) > maxPayload {
 		return nil, errors.New("SSH script metadata or stdin too large")
 	}
-	source, _ := p["content"].(string)
-	if path, ok := p["path"].(string); ok {
+	source, _ := params["content"].(string)
+	if path, ok := params["path"].(string); ok {
 		file, err := resolveScriptPath(path, map[string]any{"_script_dir": ctx.Value(sshScriptDir{})})
 		if err != nil {
 			return nil, err

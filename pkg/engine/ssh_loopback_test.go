@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -21,6 +22,7 @@ import (
 	"github.com/vokramd/markov/pkg/executor"
 	"github.com/vokramd/markov/pkg/outputlimit"
 	"github.com/vokramd/markov/pkg/parser"
+	"github.com/vokramd/markov/pkg/state"
 )
 
 type sshLab struct {
@@ -96,12 +98,16 @@ func startLab(t *testing.T) *sshLab {
 	for _, key := range []string{"client", "target", "jump"} {
 		run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
 	}
+	run("ssh-keygen", "-q", "-t", "ecdsa", "-N", "", "-f", "other")
+	run("ssh-keygen", "-q", "-k", "-f", "revoked.krl", "target.pub")
 	daemon(command("ssh-agent", "-D", "-a", l.socket), func() bool { _, err := os.Stat(l.socket); return err == nil })
 	run("ssh-add", l.dir+"/client")
 	l.write(t, "dispatch", fmt.Sprintf(`#!/bin/sh
 cd '%s' || exit 99
 echo start >> starts
-test -z "$SSH_AUTH_SOCK$MARKOV_LOCAL_ONLY" || exit 98
+if test -S "$SSH_AUTH_SOCK"; then echo agent >> canaries; fi
+if test -n "$MARKOV_LOCAL_ONLY"; then echo env >> canaries; fi
+if test -f diagnostics; then cat diagnostics >&2; fi
 case "$SSH_ORIGINAL_COMMAND" in
  *env-canary*|*input-canary*|*source-canary*) exit 97 ;;
  python3*) echo bootstrap >> requests ;;
@@ -129,17 +135,17 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 UsePAM no
 PermitUserRC no
-AllowAgentForwarding no
+AllowAgentForwarding yes
 X11Forwarding no
 PermitTTY no
-AcceptEnv LANG MARKOV_TEST
+AcceptEnv LANG MARKOV_TEST MARKOV_LOCAL_ONLY
 SetEnv HOME=%s
 ForceCommand %s/dispatch
 `, port, l.dir, name, l.dir, name, l.dir, l.dir, l.dir)
 		if name == "jump" {
 			cfg += fmt.Sprintf("AllowTcpForwarding local\nPermitOpen 127.0.0.1:%d\n", l.port)
 		} else {
-			cfg += "AllowTcpForwarding no\n"
+			cfg += "AllowTcpForwarding no\nHostKey " + l.dir + "/other\n"
 		}
 		l.write(t, name+".conf", cfg)
 		daemon(command(sshd, "-D", "-e", "-f", l.dir+"/"+name+".conf"), func() bool {
@@ -201,6 +207,8 @@ func TestSSHLoopback(t *testing.T) {
 		fail(l.shell, shell, "host key")
 		fail(l.script, script, "host key")
 	}
+	l.write(t, "pins", strings.SplitN(pins, "\n", 2)[1])
+	fail(l.script, script, "host key")
 	l.write(t, "pins", pins)
 	t.Setenv("SSH_AUTH_SOCK", l.dir+"/missing")
 	fail(l.shell, shell, "identity")
@@ -250,9 +258,16 @@ func TestSSHLoopback(t *testing.T) {
 		}
 	}
 	fail(l.script, map[string]any{"host": "direct", "interpreter": "missing-interpreter", "content": "pass"}, "interpreter")
+	fail(l.script, map[string]any{"host": "direct", "chdir": l.dir + "/missing", "interpreter": "sh", "content": "echo bad > " + l.dir + "/ran"}, "directory")
+	if l.read("ran") != "" {
+		t.Fatal("script ran despite missing chdir")
+	}
 	l.write(t, "no-python", "")
 	ok(l.shell, map[string]any{"host": "direct", "command": "printf shell-only"}, "shell-only")
-	fail(l.script, script, "python3")
+	res, err = l.script.Execute(ctx, script)
+	if err == nil || !strings.Contains(err.Error(), "python3") || res == nil || !strings.Contains(res.Output["stderr"].(string), "python3") {
+		t.Fatalf("missing Python diagnostics: %v", err)
+	}
 }
 
 // Relay raw TCP to the target. Each server-side script records its peer port,
@@ -284,7 +299,7 @@ func TestSSHKeyedFanout(t *testing.T) {
 				for time.Since(start) < 5*time.Second {
 					if id := strings.TrimSpace(l.read(file)); id != "" {
 						samples <- time.Since(start)
-						if id == "id05" {
+						if id == "id11" {
 							return
 						}
 						// Wait for the SSH client to close after receiving the status.
@@ -303,7 +318,7 @@ echo "$id" >> ids
 echo "$id" > "peer-$2"
 case "$id" in
  id00) sleep 0.2 ;;
- id05) sleep 0.4 ;;
+ id11) sleep 0.4 ;;
 esac
 printf %s "$id"
 `)
@@ -316,8 +331,9 @@ printf %s "$id"
 			Name: "inspect", Type: "ssh_shell_exec",
 			Params:  map[string]any{"host": "direct", "port": port, "command": l.dir + "/report", "args": []any{"{{ item.id }}"}},
 			ForEach: "items", ForEachKey: "id", As: "item", Concurrency: 2,
-			Register: "reports", IgnoreErrors: true,
+			Register: "reports", IgnoreErrors: true, FailedWhen: "result.exit_code == 0 and result.stdout == 'unexpected'",
 		},
+	}, Always: []parser.Step{
 		{Name: "capture", Type: "capture", Params: map[string]any{"got": "{{ reports }}"}},
 	}}}}
 	capture := &captureExec{}
@@ -326,8 +342,8 @@ printf %s "$id"
 	defer cancel()
 	start := time.Now()
 	run, err := eng.Run(ctx, "main", nil)
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, executor.ErrSSHOutcomeUnknown) {
+		t.Fatalf("lost unknown fan-out error: %v", err)
 	}
 	elapsed := time.Since(start)
 	rows, err := eng.store.GetSteps(ctx, run)
@@ -336,28 +352,30 @@ printf %s "$id"
 	}
 	byKey := map[string]string{}
 	for _, row := range rows {
+		if row.StepName == "inspect[id11]" {
+			if row.Status != state.StepFailed || !strings.Contains(row.Error, "outcome unknown") || row.OutputJSON != "" {
+				t.Fatal("drop not recorded as failure")
+			}
+		}
 		byKey[row.StepName] = row.OutputJSON
 	}
 	ids := strings.Fields(l.read("ids"))
 	sort.Strings(ids)
 	outputs := registeredValues(t, capture.params["got"], "reports")
-	if len(ids) != 12 || len(outputs) != 12 || strings.Count(l.read("starts"), "start") != 12 {
-		t.Fatal("expected exactly twelve starts and results")
+	if _, ok := byKey["inspect[id11]"]; !ok || len(ids) != 12 || len(outputs) != 11 || len(byKey) != 13 || strings.Count(l.read("starts"), "start") != 12 {
+		t.Fatal("expected twelve starts and one failed result")
 	}
 	var times []time.Duration
-	for i, out := range outputs {
+	for i := range 12 {
 		id := fmt.Sprintf("id%02d", i)
 		if ids[i] != id {
 			t.Fatal("duplicate or missing start")
 		}
-		data := out.(map[string]any)
-		stored := byKey["inspect["+id+"]"]
-		if i == 5 {
-			if data["failed"] != true || !strings.Contains(stored, "outcome unknown") {
-				t.Fatalf("drop was not recorded: %v", data)
+		if i != 11 {
+			data := outputs[i].(map[string]any)
+			if data["stdout"] != id || !strings.Contains(byKey["inspect["+id+"]"], id) {
+				t.Fatalf("mixed output for %s", id)
 			}
-		} else if data["stdout"] != id || !strings.Contains(stored, id) {
-			t.Fatalf("mixed output for %s", id)
 		}
 		select {
 		case d := <-samples:
@@ -374,6 +392,7 @@ func TestSSHDeadlines(t *testing.T) {
 	l := startLab(t)
 	for _, drop := range []bool{true, false} {
 		ln := listener(t)
+		l.write(t, "pins", l.read("pins")+fmt.Sprintf("[127.0.0.1]:%d %s", ln.Addr().(*net.TCPAddr).Port, l.read("target.pub")))
 		go func() {
 			c, err := ln.Accept()
 			if err == nil {
@@ -458,5 +477,131 @@ print("clean")
 		if err != nil || bytes.Contains(data, []byte("canary")) || bytes.Contains(data, []byte("step_progress")) {
 			t.Fatal("sensitive input or progress in events, logs or state")
 		}
+	}
+}
+
+func TestSSHNoForwarding(t *testing.T) {
+	l := startLab(t)
+	ctx := t.Context()
+	for _, e := range []*executor.SSHExec{l.shell, l.script} {
+		p := map[string]any{"host": "direct"}
+		if e == l.shell {
+			p["command"] = "true"
+		} else {
+			p["interpreter"] = "sh"
+			p["content"] = "true"
+		}
+		if _, err := e.Execute(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if l.read("canaries") != "" {
+		t.Fatal("forwarded agent or local environment")
+	}
+	// Positive control: the target permits both requests, and the recorder
+	// must detect them when an isolated client explicitly sends them.
+	c := exec.CommandContext(ctx, "ssh", "-F", l.shell.ConfigFile, "-T", "-A", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oSendEnv=MARKOV_LOCAL_ONLY", "direct", "true")
+	c.Env = []string{"HOME=" + l.dir, "SSH_AUTH_SOCK=" + l.socket, "MARKOV_LOCAL_ONLY=control", "PATH=/usr/bin:/bin"}
+	if err := c.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if l.read("canaries") != "agent\nenv\n" {
+		t.Fatal("fixture failed to detect positive control")
+	}
+}
+
+func TestSSHHostPolicy(t *testing.T) {
+	l := startLab(t)
+	cfg := l.read("config")
+	pins := l.read("pins")
+	// Force selection of the second server key and a nonstandard alias port.
+	l.write(t, "config", "Host direct\n HostKeyAlias pinned\n"+cfg)
+	l.write(t, "pins", fmt.Sprintf("[pinned]:%d %s", l.port, l.read("other.pub")))
+	p := map[string]any{"host": "direct", "command": "true"}
+	if _, err := l.shell.Execute(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	l.write(t, "pins", "pinned "+l.read("other.pub"))
+	if _, err := l.shell.Execute(t.Context(), p); err == nil {
+		t.Fatal("default-port pin accepted")
+	}
+	l.write(t, "pins", pins)
+	p["host"] = "via"
+	for _, file := range []string{"target.pub", "jump.pub", "revoked.krl", "missing"} {
+		l.write(t, "config", "RevokedHostKeys "+l.dir+"/"+file+"\n"+cfg)
+		if _, err := l.shell.Execute(t.Context(), p); err == nil || !strings.Contains(err.Error(), "revocation") {
+			t.Fatalf("revocation %s: %v", file, err)
+		}
+	}
+	if l.read("starts") != "start\n" {
+		t.Fatal("unexpected command start")
+	}
+	l.write(t, "config", "RevokedHostKeys "+l.dir+"/other.pub\n"+cfg)
+	if _, err := l.shell.Execute(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSSHInputAndDiagnostics(t *testing.T) {
+	l := startLab(t)
+	// More than the channel window, so the writer cannot finish before exit.
+	for _, code := range []int{0, 7} {
+		res, err := l.shell.Execute(t.Context(), map[string]any{"host": "direct", "command": fmt.Sprintf("printf done; exit %d", code), "stdin": strings.Repeat("x", 8<<20)})
+		if (err == nil) != (code == 0) || res == nil || res.Output["exit_code"] != code || res.Output["stdout"] != "done" {
+			t.Fatalf("early stdin close with status %d: %v", code, err)
+		}
+	}
+	p := map[string]any{"host": "direct", "interpreter": "sh", "content": "printf a; printf b >&2"}
+	l.write(t, "diagnostics", "diag")
+	res, err := l.script.Execute(outputlimit.WithLimit(t.Context(), 6), p)
+	if err != nil || res.Output["stderr"] != "bdiag" {
+		t.Fatalf("bootstrap stderr: %v", err)
+	}
+	if _, err = l.script.Execute(outputlimit.WithLimit(t.Context(), 5), p); !errors.Is(err, executor.ErrSSHOutcomeUnknown) {
+		t.Fatalf("combined cap: %v", err)
+	}
+	l.write(t, "diagnostics", strings.Repeat("x", 65537))
+	if _, err = l.script.Execute(t.Context(), p); err == nil || !strings.Contains(err.Error(), "diagnostic limit") {
+		t.Fatalf("diagnostic cap: %v", err)
+	}
+}
+
+func TestSSHScriptDisconnect(t *testing.T) {
+	l := startLab(t)
+	ln := listener(t)
+	port := ln.Addr().(*net.TCPAddr).Port
+	l.write(t, "pins", fmt.Sprintf("[127.0.0.1]:%d %s", port, l.read("target.pub")))
+	go func() {
+		client, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer client.Close()
+		server, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", l.port))
+		if err != nil {
+			return
+		}
+		defer server.Close()
+		go io.Copy(server, client)
+		go io.Copy(client, server)
+		for range 3000 {
+			if l.read("script-start") != "" {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	p := map[string]any{"host": "direct", "port": port, "interpreter": "sh", "content": "printf partial; echo started >> script-start; sleep 1"}
+	wf := &parser.WorkflowFile{Entrypoint: "main", Workflows: []parser.Workflow{{Name: "main", Steps: []parser.Step{{
+		Name: "probe", Type: "ssh_script_exec", Params: p, FailedWhen: "result.exit_code == 0", IgnoreErrors: true,
+	}}}}}
+	eng, _ := newTestEngine(t, wf, map[string]executor.Executor{"ssh_script_exec": l.script})
+	run, err := eng.Run(t.Context(), "main", nil)
+	if !errors.Is(err, executor.ErrSSHOutcomeUnknown) || l.read("script-start") != "started\n" || l.read("starts") != "start\n" {
+		t.Fatalf("script disconnect: %v", err)
+	}
+	row, err := eng.store.GetStep(t.Context(), run, "main", "probe")
+	if err != nil || row == nil || row.Status != state.StepFailed || row.OutputJSON != "" {
+		t.Fatal("lost script reported as completed or partial")
 	}
 }

@@ -14,6 +14,10 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// ErrSSHOutcomeUnknown means a request may have run without a confirmed
+// result. The engine must preserve this error through failure overrides.
+var ErrSSHOutcomeUnknown = errors.New("outcome unknown")
+
 type SSHExec struct {
 	base string
 	// ConfigFile is an operator-supplied OpenSSH config. Empty uses SSH defaults.
@@ -23,33 +27,33 @@ type SSHExec struct {
 func NewSSHShellExec() *SSHExec  { return &SSHExec{base: sshstep.Shell} }
 func NewSSHScriptExec() *SSHExec { return &SSHExec{base: sshstep.Script} }
 
-func seconds(p map[string]any, k string, def int) int {
-	if n, ok := p[k].(int); ok {
+func seconds(params map[string]any, k string, def int) int {
+	if n, ok := params[k].(int); ok {
 		return n
 	}
 	return def
 }
 
-func (e *SSHExec) Execute(ctx context.Context, p map[string]any) (*Result, error) {
-	if err := sshstep.Validate(e.base, p, true); err != nil {
+func (e *SSHExec) Execute(ctx context.Context, params map[string]any) (*Result, error) {
+	if err := sshstep.Validate(e.base, params, true); err != nil {
 		return nil, err
 	}
 	script := e.base == sshstep.Script
-	args, _ := stringSliceParam(p, "args")
-	env, _ := stringMapParam(p["env"])
+	args, _ := stringSliceParam(params, "args")
+	env, _ := stringMapParam(params["env"])
 	stdin := ""
-	if p["stdin"] != nil {
+	if params["stdin"] != nil {
 		var err error
-		stdin, err = stdinText(p["stdin"])
+		stdin, err = stdinText(params["stdin"])
 		if err != nil {
 			return nil, errors.New("invalid SSH stdin")
 		}
 	}
-	timeout := seconds(p, "command_timeout_seconds", 40)
+	timeout := seconds(params, "command_timeout_seconds", 40)
 	var command string
 	var input io.Reader
 	if script {
-		data, err := scriptEnvelope(ctx, p, args, env, stdin, timeout)
+		data, err := scriptEnvelope(ctx, params, args, env, stdin, timeout)
 		if err != nil {
 			return nil, err
 		}
@@ -57,14 +61,14 @@ func (e *SSHExec) Execute(ctx context.Context, p map[string]any) (*Result, error
 		command = "python3 -I -c " + quoteSSH(sshBootstrap)
 	} else {
 		input = bytes.NewBufferString(stdin)
-		command = shellCommand(p, args)
+		command = shellCommand(params, args)
 	}
-	dest := endpoint{host: p["host"].(string)}
-	dest.user, _ = p["user"].(string)
-	if port, ok := p["port"].(int); ok {
+	dest := endpoint{host: params["host"].(string)}
+	dest.user, _ = params["user"].(string)
+	if port, ok := params["port"].(int); ok {
 		dest.port = strconv.Itoa(port)
 	}
-	setup, cancel := context.WithTimeout(ctx, time.Duration(seconds(p, "connect_timeout_seconds", 8))*time.Second)
+	setup, cancel := context.WithTimeout(ctx, time.Duration(seconds(params, "connect_timeout_seconds", 8))*time.Second)
 	defer cancel()
 	var r route
 	defer r.close()
@@ -99,10 +103,15 @@ func (e *SSHExec) Execute(ctx context.Context, p map[string]any) (*Result, error
 	}
 	cancel()
 	r.stop = context.AfterFunc(run, func() { r.socket.Close() })
-	session.Stdin = input
-	live, _ := p["live_output"].(bool)
+	// Session.Wait otherwise returns a stdin copy error even after the
+	// server sent exit-status 0. A command may legitimately ignore its input.
+	stdinPipe, err := session.StdinPipe()
+	if err != nil {
+		return nil, errors.New("SSH stdin unavailable")
+	}
+	live, _ := params["live_output"].(bool)
 	// Input and environment may be sensitive even without a secret declaration.
-	live = live && p["stdin"] == nil && len(env) == 0
+	live = live && params["stdin"] == nil && len(env) == 0
 	counter := outputlimit.NewCounter(outputlimit.Limit(ctx))
 	var stdout, stderr bytes.Buffer
 	abort := func() { r.socket.Close() }
@@ -115,13 +124,14 @@ func (e *SSHExec) Execute(ctx context.Context, p map[string]any) (*Result, error
 		diag = io.MultiWriter(diag, b)
 	}
 	var frames io.Reader
+	var bootstrap bytes.Buffer
 	diagnostics := outputlimit.NewCounter(64 << 10)
 	if script {
 		frames, err = session.StdoutPipe()
 		if err != nil {
 			return nil, errors.New("SSH stdout unavailable")
 		}
-		session.Stderr = diagnostics.Writer(io.Discard, "bootstrap diagnostics", abort)
+		session.Stderr = diagnostics.Writer(counter.Writer(&bootstrap, "stderr", abort), "bootstrap diagnostics", abort)
 	} else {
 		session.Stdout = out
 		session.Stderr = diag
@@ -131,10 +141,16 @@ func (e *SSHExec) Execute(ctx context.Context, p map[string]any) (*Result, error
 	}
 	if err = session.Start(command); err != nil {
 		if run.Err() != nil {
-			return nil, fmt.Errorf("SSH submission: outcome unknown: %w", run.Err())
+			return nil, fmt.Errorf("SSH submission: %w: %w", ErrSSHOutcomeUnknown, run.Err())
 		}
-		return nil, errors.New("SSH submission failed; outcome unknown")
+		return nil, fmt.Errorf("SSH submission failed; %w", ErrSSHOutcomeUnknown)
 	}
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		_, _ = io.Copy(stdinPipe, input)
+		_ = stdinPipe.Close()
+	}()
 	code := 0
 	var protocolErr error
 	if script {
@@ -144,33 +160,41 @@ func (e *SSHExec) Execute(ctx context.Context, p map[string]any) (*Result, error
 		}
 	}
 	err = session.Wait()
+	<-sent
 	if lim := counter.Err(); lim != nil {
-		return nil, fmt.Errorf("%s: outcome unknown: %w", e.base, lim)
+		return nil, fmt.Errorf("%s: %w: %w", e.base, ErrSSHOutcomeUnknown, lim)
 	}
 	if run.Err() != nil {
-		return nil, fmt.Errorf("SSH command: outcome unknown: %w", run.Err())
+		return nil, fmt.Errorf("SSH command: %w: %w", ErrSSHOutcomeUnknown, run.Err())
 	}
 	if diagnostics.Err() != nil {
-		return nil, errors.New("SSH bootstrap diagnostic limit exceeded; outcome unknown")
+		return nil, fmt.Errorf("SSH bootstrap diagnostic limit exceeded; %w: %w", ErrSSHOutcomeUnknown, diagnostics.Err())
+	}
+	// Bootstrap stderr is outside the framed stream. Keep it separate
+	// during concurrent reads and never stream it as child progress.
+	var diagnostic *Result
+	if bootstrap.Len() != 0 {
+		diagnostic = &Result{Output: map[string]any{"stderr": bootstrap.String()}}
+		stderr.Write(bootstrap.Bytes())
 	}
 	if err != nil {
 		var exit *ssh.ExitError
 		if !errors.As(err, &exit) || exit.Signal() != "" {
-			return nil, errors.New("SSH channel lost; outcome unknown")
+			return diagnostic, fmt.Errorf("SSH channel lost; %w", ErrSSHOutcomeUnknown)
 		}
 		if script {
 			if exit.ExitStatus() == 127 {
-				return nil, errors.New("SSH bootstrap requires python3")
+				return diagnostic, errors.New("SSH bootstrap requires python3")
 			}
-			return nil, errors.New("SSH bootstrap failed; outcome unknown")
+			return diagnostic, fmt.Errorf("SSH bootstrap failed; %w", ErrSSHOutcomeUnknown)
 		}
 		code = exit.ExitStatus()
 	}
 	if errors.Is(protocolErr, errFrames) {
-		return nil, errors.New("SSH protocol failure; outcome unknown")
+		return diagnostic, fmt.Errorf("SSH protocol failure; %w", ErrSSHOutcomeUnknown)
 	}
 	if protocolErr != nil {
-		return nil, protocolErr
+		return diagnostic, protocolErr
 	}
 	result := &Result{Output: map[string]any{"stdout": stdout.String(), "stderr": stderr.String(), "exit_code": code}}
 	if code != 0 {

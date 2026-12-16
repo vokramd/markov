@@ -36,7 +36,11 @@ literal arguments and check how the destination program interprets options.
 OpenSSH `ssh -G` resolves each endpoint. Markov uses Go SSH channels for
 acknowledged environment requests and exit status. It uses HostName, User,
 Port, IdentityFile, IdentitiesOnly, IdentityAgent, UserKnownHostsFile,
-GlobalKnownHostsFile, HostKeyAlias and a single ProxyJump per alias. Use
+GlobalKnownHostsFile, HostKeyAlias, HostKeyAlgorithms, RevokedHostKeys and a
+single ProxyJump per alias. Pin the alias with its configured port, for example
+`[reports]:2222`. Negotiation uses the pinned key types and configured
+algorithms. Revocation checks support public key lists and OpenSSH KRL files
+(using `ssh-keygen -Q` and `/dev/stdin`). An unreadable list fails closed. Use
 ordinary absolute or ~/ paths without spaces. The Go client uses its own
 algorithm support. OpenSSH extensions such as ProxyCommand, KnownHostsCommand,
 hardware key providers and comma-separated jumps are outside this transport.
@@ -44,6 +48,16 @@ Use a local agent for signing. Both hops use noninteractive public key
 authentication and strict host checks. The jump only opens a TCP relay to the
 next endpoint. No PTY, credential forwarding, X11, extra tunnels, host
 enrollment, multiplexing, reconnect or automatic retry occurs.
+
+## Before scheduling a watcher
+
+Use `ssh_shell_exec` for a watcher that relies on the remote account's
+`gh` login. The script child has no HOME, so `gh` cannot reliably locate the
+account's stored authentication there. Before the first scheduled run,
+obtain approval for a live smoke test and run the exact reviewed step with
+the intended runner account, SSH route, command, arguments, working directory,
+input and deadlines. Verify authentication and the expected read-only result
+without printing credentials. The loopback tests cannot verify that login.
 
 ## Data and limits
 
@@ -64,17 +78,27 @@ An abrupt disconnect, host failure or escaped descendant can prevent cleanup.
 
 Frames carry a one-byte stream or status tag and a big-endian 32-bit length.
 Chunks are at most 32 KiB. The reader allows 1 MiB of frame headers and
-64 KiB of bootstrap diagnostics separately. Both executors charge stdout and
-stderr together against max_output before reporting progress. The normal
+64 KiB of bootstrap diagnostics. These diagnostics are appended to stderr,
+count toward the combined limit and never stream as progress. Both executors
+charge stdout and stderr together against max_output before reporting
+progress. The normal
 engine check also counts the final serialized result. SSH parameters are
 omitted from step start events and verbose parameter logs. Streaming is
 suppressed for stdin, environment entries, secret-marked output or known
-secrets in the run. Never put secrets in command text, arguments or workflow
-state. The engine checkpoints run variables for resume, so keep credentials
-out of variables as well. A program can print its input and its output may be logged or stored.
+secrets in the run. Dispatch checks include short declared values even when
+they fall below the display masking threshold. A short value can also match
+part of an unrelated argument. Never put secrets in command text, arguments
+or workflow state. The engine checkpoints run variables for resume, so keep
+credentials out of variables as well. A program can print its input and its
+output may be logged or stored.
 No general output redaction is possible.
 
 ## Failure handling
+
+A confirmed remote exit remains authoritative if the command closes stdin
+early. An unknown outcome always fails, even under `failed_when` or
+`ignore_errors` on the step, loop or enclosing workflow call. Check the
+destination before resuming.
 
 | Condition | Result |
 | --- | --- |
@@ -97,8 +121,9 @@ go test -race ./pkg/executor -run 'Test(SSH|ShellExec|ScriptExec)'
 MARKOV_TEST_SSH=1 go test -count=1 -v ./pkg/engine -run '^TestSSH'
 ```
 
-The opt-in tests create a temporary HOME, isolated client config, agent,
-keys, pins, target and relay on 127.0.0.1. They count starts, break one
-connection and report TCP accept to remote script start for twelve items.
+CI runs the SSH suite explicitly. The tests create a temporary HOME, isolated
+client config, agent, keys, pins, target and relay on 127.0.0.1. They count
+starts, break connections and report TCP accept to remote start for twelve
+items.
 The measurement includes shell startup and file polling. No live destination
 or provider access is required.

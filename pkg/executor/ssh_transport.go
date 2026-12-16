@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -10,9 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
+	pinlookup "github.com/skeema/knownhosts"
 	"github.com/vokramd/markov/pkg/internal/sshstep"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -77,7 +80,7 @@ func sshPath(path string) string {
 	return path
 }
 
-func pins(cfg map[string]string) (ssh.HostKeyCallback, error) {
+func pins(ctx context.Context, cfg map[string]string) (ssh.HostKeyCallback, []string, error) {
 	var files []string
 	for _, path := range strings.Fields(cfg["userknownhostsfile"] + " " + cfg["globalknownhostsfile"]) {
 		if path == "none" {
@@ -91,17 +94,75 @@ func pins(cfg map[string]string) (ssh.HostKeyCallback, error) {
 	}
 	check, err := knownhosts.New(files...)
 	if err != nil || len(files) == 0 {
-		return nil, errors.New("SSH known_hosts unavailable")
+		return nil, nil, errors.New("SSH known_hosts unavailable")
 	}
-	return func(addr string, remote net.Addr, key ssh.PublicKey) error {
-		if alias := cfg["hostkeyalias"]; alias != "" {
-			addr = net.JoinHostPort(alias, "22")
+	host := cfg["hostname"]
+	if alias := cfg["hostkeyalias"]; alias != "" {
+		host = alias
+	}
+	addr := net.JoinHostPort(host, cfg["port"])
+	// Use the same strict lookup for negotiation and verification, including
+	// hashed names. Keep configured certificate algorithms for CA pins.
+	preferred := pinlookup.HostKeyAlgorithms(check, addr)
+	if len(preferred) == 0 {
+		return nil, nil, errors.New("SSH host key unknown")
+	}
+	var algos []string
+	for _, algo := range strings.Split(cfg["hostkeyalgorithms"], ",") {
+		if slices.Contains(preferred, algo) || strings.HasSuffix(algo, "-cert-v01@openssh.com") {
+			algos = append(algos, algo)
 		}
+	}
+	if len(algos) == 0 {
+		return nil, nil, errors.New("SSH host key unknown or no permitted algorithm")
+	}
+	return func(_ string, remote net.Addr, key ssh.PublicKey) error {
 		if check(addr, remote, key) != nil {
 			return errors.New("SSH host key unknown or changed")
 		}
+		if file := cfg["revokedhostkeys"]; file != "" && file != "none" {
+			return checkRevocation(ctx, sshPath(file), key)
+		}
 		return nil
-	}, nil
+	}, algos, nil
+}
+
+// RevokedHostKeys may be a plain public key list or an OpenSSH KRL. Fail
+// closed on unreadable files, invalid data or a failed KRL query.
+func checkRevocation(ctx context.Context, path string, key ssh.PublicKey) error {
+	invalid := errors.New("SSH host key revoked or revocation check failed")
+	f, err := os.Open(path)
+	if err != nil {
+		return invalid
+	}
+	defer f.Close()
+	reader := bufio.NewReader(f)
+	if header, _ := reader.Peek(8); string(header) == "SSHKRL\n\x00" {
+		cmd := exec.CommandContext(ctx, "ssh-keygen", "-Q", "-f", path, "/dev/stdin")
+		cmd.Stdin = bytes.NewReader(ssh.MarshalAuthorizedKey(key))
+		if cmd.Run() != nil {
+			return invalid
+		}
+		return nil
+	}
+	scanner := bufio.NewScanner(reader)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+		revoked, _, _, _, err := ssh.ParseAuthorizedKey(line)
+		if err != nil || bytes.Equal(revoked.Marshal(), key.Marshal()) {
+			return invalid
+		}
+		if cert, ok := key.(*ssh.Certificate); ok && (bytes.Equal(revoked.Marshal(), cert.Key.Marshal()) || bytes.Equal(revoked.Marshal(), cert.SignatureKey.Marshal())) {
+			return invalid
+		}
+	}
+	if scanner.Err() != nil {
+		return invalid
+	}
+	return nil
 }
 
 // Prefer matching agent keys, including encrypted files whose public half is
@@ -203,7 +264,7 @@ func (e *SSHExec) connect(ctx context.Context, r *route, d endpoint, depth int) 
 	if err != nil {
 		return nil, err
 	}
-	check, err := pins(cfg)
+	check, algorithms, err := pins(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +297,7 @@ func (e *SSHExec) connect(ctx context.Context, r *route, d endpoint, depth int) 
 		return nil, errors.New("SSH authentication: no usable identity")
 	}
 	var pinErr error
-	cc := &ssh.ClientConfig{User: cfg["user"], Auth: []ssh.AuthMethod{ssh.PublicKeys(keys...)}, HostKeyCallback: func(a string, b net.Addr, k ssh.PublicKey) error {
+	cc := &ssh.ClientConfig{HostKeyAlgorithms: algorithms, User: cfg["user"], Auth: []ssh.AuthMethod{ssh.PublicKeys(keys...)}, HostKeyCallback: func(a string, b net.Addr, k ssh.PublicKey) error {
 		pinErr = check(a, b, k)
 		return pinErr
 	}}

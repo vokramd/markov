@@ -67,27 +67,27 @@ func validInput(v any) bool {
 
 // Validate runs before template rendering and again on the exact values to send.
 // Only data fields may be templated. Never turn item data into code or routing.
-func Validate(base string, p map[string]any, rendered bool) error {
+func Validate(base string, params map[string]any, rendered bool) error {
 	bad := func(k string) error { return fmt.Errorf("%s: invalid or missing %s", base, k) }
-	if _, ok := p["host"]; !ok {
+	if _, ok := params["host"]; !ok {
 		return bad("host")
 	}
-	_, hasArgs := p["args"]
+	_, hasArgs := params["args"]
 	if base == Shell {
-		if _, ok := p["command"]; !ok {
+		if _, ok := params["command"]; !ok {
 			return bad("command")
 		}
 	} else {
-		if _, ok := p["interpreter"]; !ok {
+		if _, ok := params["interpreter"]; !ok {
 			return bad("interpreter")
 		}
-		_, c := p["content"]
-		_, f := p["path"]
+		_, c := params["content"]
+		_, f := params["path"]
 		if c == f {
 			return fmt.Errorf("%s: exactly one of content or path is required", base)
 		}
 	}
-	for k, v := range p {
+	for k, v := range params {
 		s, isString := v.(string)
 		if isString && !validText(s) {
 			return bad(k)
